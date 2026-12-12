@@ -4,6 +4,7 @@ import { backgroundDelay } from './background-scheduler.js';
 // MVU stores a complete state in message.variables[swipe_id], outside swipe_info.
 // Keep only its own fields in the transaction so other scripts retain their data.
 const FIELDS = ['initialized_lorebooks', 'stat_data', 'schema', 'display_data', 'delta_data'];
+const MVU_TIMEOUT = 60000;
 const TRANSACTION = 'auto_rewrite_mvu';
 export const mvuFeedback = '\n\n【MVU 重写约定】本次是替换上一版正文，不是推进下一轮剧情。上一版的变量更新作废；当前提供的变量是本轮开始前的状态。请仍按原预设与角色卡格式要求在末尾保留变量更新块（如 <UpdateVariable> / <JSONPatch> 等），不要将其当作“正文之外的内容”省略；计算变量更新时只基于本轮开始前的状态，不要累加上一版的变化。';
 
@@ -14,7 +15,9 @@ export function mvuBusy() {
 export async function waitMvuWindow(readyAt, isCurrent) {
     // MVU drops receive events inside its 3-second leading-only throttle. Wait
     // before starting the second request so even a cached/short reply is parsed.
+    const deadline = Date.now() + MVU_TIMEOUT;
     while (Date.now() < readyAt || mvuBusy()) {
+        if (Date.now() >= deadline) throw new Error('等待 MVU 超时，请检查变量解析状态');
         if (!isCurrent()) throw new Error('重写已取消或聊天已变化');
         await backgroundDelay(100);
     }
@@ -111,10 +114,16 @@ export async function finishMvu(job, result, isCurrent) {
     if (preserveStopped()) return;
     // Native generation awaits receive/render listeners. Also wait for MVU versions
     // that keep their extra-model request running outside the native generation.
+    const deadline = Date.now() + MVU_TIMEOUT;
     while (mvuBusy()) {
         if (preserveStopped()) return;
         if (!isCurrent()) throw new Error('重写已取消或聊天已变化');
-        await backgroundDelay(100);
+        if (Date.now() >= deadline) {
+            job.mvuPending = true;
+            replaceFields(slot(result), job.mvu.baseline);
+            return;
+        }
+        await backgroundDelay(200);
     }
     if (preserveStopped()) return;
     if (!isCurrent()) throw new Error('重写已取消或聊天已变化');
@@ -128,8 +137,12 @@ export async function finishMvu(job, result, isCurrent) {
         // MVU throttles MESSAGE_RECEIVED. A very fast second reply may therefore
         // miss inline parsing; try its public parser with the same baseline.
         if (globalThis.Mvu?.parseMessage && /<UpdateVariable\b|<JSONPatch\b|_\.(?:set|add|assign|insert|remove|delete)\s*\(/i.test(result.mes)) {
+            let timer;
             try {
-                const data = await globalThis.Mvu.parseMessage(result.mes, structuredClone(job.mvu.baseline));
+                const data = await Promise.race([
+                    globalThis.Mvu.parseMessage(result.mes, structuredClone(job.mvu.baseline)),
+                    new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); }),
+                ]);
                 if (!isCurrent()) throw new Error('重写已取消或聊天已变化');
                 if (isMvuData(data)) {
                     replaceFields(slot(result), pick(data));
@@ -138,7 +151,7 @@ export async function finishMvu(job, result, isCurrent) {
             } catch (error) {
                 if (!isCurrent()) throw error;
                 console.warn('[Auto Rewrite] Fallback MVU parseMessage failed; retaining baseline snapshot', error);
-            }
+            } finally { clearTimeout(timer); }
         }
         // Never discard a completed rewrite draft just because MVU did not emit
         // a new snapshot (e.g. no variable changes or omitted update block).

@@ -35,7 +35,7 @@
 .auto-rewrite-preview-label { display: inline-block; padding: 4px 9px; border: 1px solid rgba(182,164,248,.25); border-radius: 7px; color: #b6a4f8; background: rgba(182,164,248,.07); font-size: .75em; }
 .auto-rewrite-preview-waiting p { margin: 15px 0 0; opacity: .55; font-size: .88em; line-height: 1.6; }
 #chat > .mes:has(> .auto-rewrite-actions) {
-    padding-bottom: 54px !important;
+    padding-bottom: calc(54px + var(--ar-quick-height, 0px)) !important;
 }
 #chat > .mes > .auto-rewrite-actions {
     position: absolute;
@@ -1833,3 +1833,136 @@ button.auto-rewrite-select-btn:not(:disabled):active { transform: scale(.985); }
 @container (max-width: 360px) {
     .auto-rewrite-preset-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Desktop manual rewrite and library */
+.auto-rewrite-actions [data-route-open] span,
+.auto-rewrite-run-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-rewrite-actions [data-route-open] span { max-width: clamp(120px, 14vw, 270px); }
+.auto-rewrite-actions [data-active-count] { color: var(--ar-accent-ink); font-variant-numeric: tabular-nums; }
+.auto-rewrite-actions [data-route-open][data-error="true"],
+.auto-rewrite-library-dialog [data-entry-state][data-active="false"] { color: var(--ar-warning, #dc875a); }
+.auto-rewrite-run-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 9px; }
+.auto-rewrite-run-row button { flex: none; }
+.auto-rewrite-run-row kbd { margin-left: 6px; font: inherit; font-size: .9em; color: inherit; }
+.auto-rewrite-library-dialog [data-reset-content] { margin-left: auto; min-height: 26px; padding: 3px 8px; }
+.auto-rewrite-library-dialog .auto-rewrite-content-toolbar { gap: 8px; }
+.auto-rewrite-library-dialog [data-entry-state] { color: var(--ar-accent-ink); }
+.auto-rewrite-library-dialog .auto-rewrite-content-count { opacity: .85; }
+.auto-rewrite-library-dialog [data-library-run] { color: var(--SmartThemeBodyColor); font-weight: 600; }
+
+/* Obsidian Prism Studio: use the theme's live day/night palette. */
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-menu, .auto-rewrite-actions, .auto-rewrite-entry) {
+    --ar-accent: var(--op-orbit-ink);
+    --ar-accent-deep: var(--op-orbit-ink);
+    --ar-accent-ink: var(--op-orbit-ink);
+    --ar-accent-icon: var(--op-orbit-ink);
+    --ar-accent-soft: color-mix(in srgb, var(--op-orbit-ink) 12%, var(--op-control-bg));
+    --ar-accent-line: color-mix(in srgb, var(--op-orbit-ink) 65%, var(--op-panel-bg));
+    --ar-warning: #ffbf90;
+    --ar-hairline: color-mix(in srgb, var(--op-control-border) 68%, var(--op-panel-bg));
+    --ar-surface-subtle: var(--op-control-bg);
+    --SmartThemeBodyColor: var(--op-text-bright);
+    --SmartThemeBlurTintColor: var(--op-panel-bg);
+    --SmartThemeBorderColor: var(--ar-hairline);
+    color: var(--op-text-bright);
+    font-family: var(--op-font-ui);
+    font-size: 16px;
+    text-shadow: none;
+}
+body.op-studio-active.op-theme-day :is(.auto-rewrite-dialog, .auto-rewrite-actions) { --ar-warning: #903b19; }
+body.op-studio-active #chat > .mes[is_user="false"]:has(> .auto-rewrite-actions) {
+    position: relative;
+    padding-bottom: calc(62px + var(--ar-quick-height, 0px)) !important;
+}
+body.op-studio-active #chat > .mes > .auto-rewrite-actions { bottom: 12px; color: var(--op-text-bright); }
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-menu, .auto-rewrite-quick-box, .auto-rewrite-entry) {
+    background: var(--op-panel-bg);
+    border-color: var(--ar-hairline);
+    border-radius: 12px;
+    backdrop-filter: none;
+}
+body.op-studio-active .auto-rewrite-library-dialog[open] { width: min(1100px, 92vw); height: min(850px, 90vh); }
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-menu, .auto-rewrite-actions)
+    :is(input:not([type="checkbox"]), textarea, .ar-live-surface, .ar-md-preview-box, .auto-rewrite-combo, .auto-rewrite-library-search) {
+    color: var(--op-text-bright) !important;
+    background: var(--op-input-bg) !important;
+    border-color: var(--ar-hairline);
+    text-shadow: none;
+}
+body.op-studio-active .auto-rewrite-library-dialog :is(.ar-live-surface, .ar-live-textarea, .auto-rewrite-source-input, .ar-md-preview-box) {
+    font-size: 16px;
+    line-height: 1.8;
+}
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-menu, .auto-rewrite-actions) button:not(:disabled) {
+    color: var(--op-text-bright);
+    opacity: 1;
+    text-shadow: none;
+}
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-menu, .auto-rewrite-actions)
+    :is(button[aria-pressed="true"], button[aria-selected="true"], .auto-rewrite-library-row[data-selected="true"], button:hover:not(:disabled)) {
+    background: var(--ar-accent-soft);
+    border-color: var(--ar-accent-line);
+    color: var(--op-orbit-ink);
+    box-shadow: none;
+}
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-actions)
+    :is(button.is-primary, button[data-rewrite], button[data-quick-run]):not(:disabled) {
+    background: var(--op-orbit-ink);
+    color: var(--op-panel-bg);
+    border-color: var(--op-orbit-ink);
+    box-shadow: none;
+    font-weight: 650;
+}
+body.op-studio-active .auto-rewrite-actions :is([data-rewrite], [data-quick-run]) i { color: inherit; }
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-menu, .auto-rewrite-actions, .auto-rewrite-entry)
+    :is(.is-active, .auto-rewrite-library-preview summary, .auto-rewrite-role-tag.is-accent,
+    .auto-rewrite-library-order, .auto-rewrite-entry-icon, .auto-rewrite-library-search i,
+    .auto-rewrite-disclosure > span, .ar-live-view :is(strong, em, code, h1, h2, h3, h4, a)) {
+    color: var(--op-orbit-ink);
+    opacity: 1;
+}
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-actions, .auto-rewrite-menu)
+    :is(small, .auto-rewrite-model-hint, .auto-rewrite-library-sort-note, .auto-rewrite-quick-toggle,
+    .auto-rewrite-meta, .auto-rewrite-status, .auto-rewrite-label, .auto-rewrite-menu-tag) { opacity: 1; }
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-actions) input[type="checkbox"] {
+    appearance: none !important;
+    width: 30px !important;
+    height: 18px !important;
+    padding: 0 !important;
+    background: var(--op-control-bg) !important;
+    border: 1px solid var(--op-control-border) !important;
+    border-radius: 999px !important;
+    box-shadow: none !important;
+}
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-actions) input[type="checkbox"]:checked {
+    background: var(--op-orbit-ink) !important;
+    border-color: var(--op-orbit-ink) !important;
+}
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-actions) input[type="checkbox"]::after {
+    content: "" !important;
+    display: block !important;
+    width: 12px !important;
+    height: 12px !important;
+    background: var(--op-control-border) !important;
+    border: 0 !important;
+    border-radius: 50% !important;
+    transform: translateY(-50%) !important;
+}
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-actions) input[type="checkbox"]:checked::after {
+    background: var(--op-panel-bg) !important;
+    transform: translate(12px,-50%) !important;
+}
+body.op-studio-active :is(.auto-rewrite-dialog, .auto-rewrite-actions, .auto-rewrite-menu) :focus-visible {
+    outline: 2px solid var(--op-orbit-ink);
+    outline-offset: 2px;
+}
+body.op-studio-active .auto-rewrite-actions :is(.auto-rewrite-quick-dot, .auto-rewrite-meta) { animation: none; }
+body.op-studio-active .auto-rewrite-dialog :is(.auto-rewrite-library-count, .auto-rewrite-summary-chip[data-active="true"]) {
+    color: var(--op-orbit-ink);
+    background: var(--ar-accent-soft);
+    border-color: var(--ar-accent-line);
+}
+body.op-studio-active .auto-rewrite-dialog .auto-rewrite-summary-chip[data-enabled="false"] { opacity: .78; }
+body.op-studio-active .auto-rewrite-run-row kbd { background: transparent; border: 1px solid currentColor; box-shadow: none; }
+body.op-studio-active .auto-rewrite-dialog .ar-live-view code { color: var(--op-orbit-ink) !important; }
+body.op-studio-active .auto-rewrite-actions button[data-route-open][data-error="true"] { color: var(--ar-warning); }

@@ -8,6 +8,7 @@ import { getChatCompletionModel, model_list, proxies, settingsToUpdate } from '.
 const CONNECTION_FIELDS = new Set([
     ...Object.entries(settingsToUpdate).filter(([key, value]) => value[3]
         && !['group_models', 'sort_models', 'custom_prompt_post_processing'].includes(key)).map(([, value]) => value[1]),
+    'chat_completion_source', 'custom_url', 'custom_include_headers', 'custom_include_body', 'custom_exclude_body',
     'reverse_proxy', 'proxy_password', 'vertexai_auth_mode', 'vertexai_region',
     'vertexai_express_project_id', 'azure_base_url', 'azure_deployment_name', 'azure_api_version',
 ]);
@@ -40,7 +41,7 @@ export function createModelRouting() {
 
     function targetFor(selection) {
         const base = baseline();
-        const settings = structuredClone(base);
+        const settings = { ...base };
         const profile = selection.profileId ? profiles().find(p => p.id === selection.profileId) : null;
         if (selection.profileId && !profile) throw new Error('所选 API 配置已删除，请重新选择');
         let secretId;
@@ -66,7 +67,7 @@ export function createModelRouting() {
                 // Do not forward another endpoint's authorization headers or body
                 // overrides when the saved profile has no matching transport data.
                 for (const field of ['custom_include_headers', 'custom_include_body', 'custom_exclude_body']) {
-                    settings[field] = preset?.[field] ?? '';
+                    settings[field] = preset?.custom_url === settings.custom_url ? preset?.[field] ?? '' : '';
                 }
             }
             if (profile.proxy && !excluded.has('proxy')) {
@@ -122,6 +123,20 @@ export function createModelRouting() {
         const selector = settingsToUpdate[modelField(source)]?.[0];
         const control = selector ? document.querySelector(selector) : null;
         return control instanceof HTMLSelectElement || control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement ? control : null;
+    }
+
+    function summary(selection) {
+        if (getContext().mainApi !== 'openai') {
+            return selection.profileId || selection.model?.trim()
+                ? { error: '重写模型需要聊天补全 API' } : { label: '当前 API' };
+        }
+        try {
+            const { label, model, source } = targetFor(selection);
+            if ((selection.profileId || selection.model?.trim()) && !model) return { error: '请填写重写模型型号' };
+            return { label, model, source };
+        } catch (error) {
+            return { error: error.message };
+        }
     }
 
     function describe(selection) {
@@ -229,7 +244,7 @@ export function createModelRouting() {
         const live = ctx.chatCompletionSettings;
         const before = structuredClone(live);
         const applied = new Map();
-        for (const field of CONNECTION_FIELDS) {
+        for (const field of new Set([...CONNECTION_FIELDS, modelField(target.source)])) {
             if (!Object.hasOwn(target.settings, field)) continue;
             const value = target.settings[field];
             if (JSON.stringify(value) !== JSON.stringify(live[field])) {
@@ -263,5 +278,5 @@ export function createModelRouting() {
         } };
     }
 
-    return { describe, refreshModels, acquire, setMainProfile, setMainModel };
+    return { summary, describe, refreshModels, acquire, setMainProfile, setMainModel };
 }

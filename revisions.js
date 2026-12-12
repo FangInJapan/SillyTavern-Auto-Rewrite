@@ -28,12 +28,26 @@ export function forget(job) {
     } catch { /* Storage is optional. */ }
 }
 
+// Only fold records observed in this generation. A new note or unrelated
+// reply must never become part of a splice just because it is not a user turn.
+export function ownsOutput(job, ctx, first) {
+    if (job.conflicted) return false;
+    for (let i = first; i < ctx.chat.length; i++) {
+        const message = ctx.chat[i];
+        if (message.is_user) return false;
+        if (job.generating && Array.isArray(message.extra?.tool_invocations)) continue;
+        if (message.is_system || !job.outputs?.has(message)) return false;
+    }
+    return true;
+}
+
 export function ownsTail(job, ctx = getContext()) {
-    return keyOf(ctx) === job.key && ctx.chat[job.index] === job.source
+    return Boolean(job.feedback) && keyOf(ctx) === job.key && ctx.chat[job.index] === job.source
         && job.source.mes === job.attempt.text && (job.source.swipe_id ?? 0) === job.attempt.swipeId
         && job.prefix.every((message, i) => ctx.chat[i] === message)
         && ctx.chat[job.index + 1] === job.feedback && job.feedback?.extra?.[TEMP]?.id === job.id
-        && ctx.chat.slice(job.index + 2).every(message => !message.is_user);
+        && (job.feedbackText === undefined || job.feedback.mes === job.feedbackText)
+        && ownsOutput(job, ctx, job.index + 2);
 }
 
 export function rememberStoppedFallback(job) {
@@ -144,7 +158,7 @@ function info(message) {
 
 export async function collapse(job, result) {
     const ctx = getContext();
-    if (!ownsTail(job, ctx)) throw new Error('聊天或原稿已变化，未覆盖新的聊天内容');
+    if (!ownsTail(job, ctx) || (!job.stopRequested && ctx.chat.at(-1) !== result)) throw new Error('聊天或原稿已变化，未覆盖新的聊天内容');
     const original = structuredClone(job.original);
     const sourceSwipe = job.attempt.swipeId;
     if (!Array.isArray(original.swipes) || !original.swipes.length) original.swipes = [original.mes];
@@ -161,6 +175,9 @@ export async function collapse(job, result) {
     final.extra[REVISION] = { id: job.id, originalSwipe, originalHash: fingerprint(original.swipes[originalSwipe]), sourceSwipe, rewrittenSwipe,
         automatic: job.automatic, timing: { ...job.timing },
         stopped: Boolean(job.stopRequested), mvuPending: Boolean(job.mvuPending) };
+    const intermediates = ctx.chat.slice(job.index + 2).filter((m, i) =>
+        m !== result && job.index + 2 + i !== job.stoppedIndex);
+    if (intermediates.length) final.extra[REVISION].intermediates = structuredClone(intermediates);
     final.swipes = [...original.swipes, final.mes];
     final.swipe_id = rewrittenSwipe;
     final.swipe_info = [...original.swipe_info, info(final)];
@@ -194,6 +211,13 @@ export async function restore(job) {
         forget(job); return true;
     }
     if (!ownsTail(job, ctx)) {
+        if (keyOf(ctx) === job.key && job.feedback.extra?.[TEMP]?.id === job.id) {
+            forget(job);
+            delete job.feedback.extra[TEMP];
+            if (ctx.chat[job.index] === job.source) restoreMvu(job, { restoreChat: false });
+            await ctx.saveChat();
+            return false;
+        }
         // Another turn may have taken over. Undo our source snapshot without
         // rolling back newer messages or their current chat-variable mirror.
         if (keyOf(ctx) === job.key && ctx.chat[job.index] === job.source && mvuTransaction(job.source)) {
@@ -235,10 +259,13 @@ export async function recover() {
     if (!source || source.is_user || source.is_system || fingerprint(source.mes ?? '') !== saved.sourceHash || feedback?.extra?.[TEMP]?.id !== saved.id) return false;
     const stopped = feedback.extra[TEMP].stopped;
     if (stopped?.draft?.mes?.trim() && stopped.draft.mes.trim() !== '...') {
-        const job = { ...saved, key: keyOf(ctx), source, feedback,
+        const output = ctx.chat[saved.index + 2];
+        if (output && (ctx.chat.length !== saved.index + 3 || output.mes !== stopped.draft.mes || output.is_user || output.is_system)) return false;
+        const job = { ...saved, key: keyOf(ctx), source, feedback, outputs: new Set(output ? [output] : []), stoppedIndex: saved.index + 2,
             prefix: ctx.chat.slice(0, saved.index), mvu: mvuTransaction(source),
             attempt: { text: source.mes, swipeId: saved.sourceSwipe },
             stopRequested: true, timing: stopped.timing, automatic: stopped.automatic };
+        if (!ownsTail(job, ctx)) return false;
         restoreMvu(job);
         job.original = structuredClone(source);
         const result = structuredClone(stopped.draft);

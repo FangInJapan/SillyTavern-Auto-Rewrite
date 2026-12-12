@@ -1,3 +1,4 @@
+import { bindingContext, matchEntry } from './feedback-library.js';
 import { createFeedbackLibraryUI } from './feedback-library-ui.js';
 
 function duration(ms) {
@@ -242,7 +243,7 @@ function setDropdownButton(btn, items, value) {
     btn.dataset.value = value;
 }
 
-export function createRewriteUI({ getSettings, getView, onVersions, getRouting, onRoute, onRefreshModels, onMainProfile, onMainModel, onRefreshMainModels, onAuto, onQuickChange, onLibraryChange, onRewrite, onJump, onMutation }) {
+export function createRewriteUI({ getSettings, getView, onVersions, getRouting, getRouteSummary, onRoute, onRefreshModels, onMainProfile, onMainModel, onRefreshMainModels, onAuto, onQuickChange, onLibraryChange, onRewrite, onJump, onMutation }) {
     let settingsLauncher, settingsEntry, bar, dialog, observer, chatResizeObserver, frame, poll, clock, shown, wasBusy = false;
     const ensureBarVisible = (forceBottom = false) => {
         if (!bar?.isConnected || bar.hidden) return;
@@ -261,6 +262,8 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
     const toolbarObserver = new ResizeObserver(() => {
         if (!bar?.parentElement) return;
         const row = bar.firstElementChild;
+        const height = bar.querySelector('[data-quick-box]').offsetHeight;
+        bar.parentElement.style.setProperty('--ar-quick-height', height ? (height + 8) + 'px' : '0px');
         const style = getComputedStyle(bar);
         const available = bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
         if (available > 0 && row.offsetWidth > 0) {
@@ -282,7 +285,11 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         if (frame) { cancelAnimationFrame(frame); frame = null; }
         if (!document.hidden) refresh();
     };
-    const library = createFeedbackLibraryUI({ getSettings, createMenu: createFloatingMenu,
+    const library = createFeedbackLibraryUI({ getSettings, getView, getRouteSummary, createMenu: createFloatingMenu,
+        onRun: (attempt, text) => {
+            dialog?.close();
+            onRewrite(attempt, text);
+        },
         onChange: () => { onLibraryChange(); refresh(); }, onOpen: () => menu.close() });
     document.addEventListener('visibilitychange', onVisibility);
     const abortForm = (root, role) => {
@@ -316,18 +323,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         const seq = ++formSequence;
         root.dataset.formId = String(seq);
         root.innerHTML = `<label class="auto-rewrite-setting-toggle"><span><b>首轮完成后自动重写</b></span><input type="checkbox" data-auto></label>
-            <section class="auto-rewrite-preset-card" aria-label="写作预设">
-                <h4>写作预设</h4>
-                <div class="auto-rewrite-preset-grid">
-                    ${[['firstRoundPreset', '首轮预设', 'fa-feather-pointed'], ['rewritePreset', '重写预设', 'fa-pen-to-square']].map(([key, label, icon]) => `
-                        <div class="auto-rewrite-preset-field">
-                            <span><i class="fa-solid ${icon}" aria-hidden="true"></i>${label}</span>
-                            <button type="button" data-round-preset="${key}" class="auto-rewrite-select-btn" aria-label="${label}" aria-haspopup="listbox" aria-expanded="false">
-                                <span class="auto-rewrite-select-text" data-btn-label></span><span data-btn-tag hidden></span><i class="fa-solid fa-chevron-down auto-rewrite-caret" aria-hidden="true"></i>
-                            </button>
-                        </div>`).join('')}
-                </div>
-            </section>
+            <p class="auto-rewrite-model-hint" data-writing-preset></p>
             <div data-feedback-library-placeholder></div>
             <details open class="auto-rewrite-model-card" aria-label="模型与 API 设置">
                 <summary class="auto-rewrite-disclosure"><b>模型设置</b><span data-route-summary></span></summary>
@@ -357,12 +353,6 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
             const items = JSON.parse(btn.dataset.items || '[]');
             menu.open({ anchor: btn, box, items, value: btn.dataset.value || '', onPick, ...opts });
         };
-
-        for (const btn of root.querySelectorAll('[data-round-preset]')) {
-            btn.addEventListener('click', () => openBtnMenu(btn, value => {
-                onRoute({ [btn.dataset.roundPreset]: value }); sync();
-            }));
-        }
 
         const mainProfileBtn = root.querySelector('[data-main-profile]');
         mainProfileBtn.addEventListener('click', () => openBtnMenu(mainProfileBtn, id => {
@@ -421,7 +411,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         const openRewriteModels = (opts = {}) => {
             openBtnMenu(rewritePickerBtn, val => {
                 rewriteModelInput.value = val;
-                onRoute({ model: val }); sync();
+                onRoute({ model: val }); sync(); refresh();
             }, rewriteCombo, opts);
             const route = getRouting();
             if (menu.isOpenFor(rewritePickerBtn) && route.canFetch && !route.catalogLoaded
@@ -433,8 +423,11 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
             if (!rewritePickerBtn.hidden && !rewritePickerBtn.disabled) openRewriteModels({ keepOpen: true });
         });
         rewriteModelInput.addEventListener('input', event => {
-            onRoute({ model: event.target.value }); sync();
+            onRoute({ model: event.target.value });
+            root.querySelector('[data-route-summary]').textContent = getRouteSummary().model || '跟随当前模型';
+            refresh();
         });
+        rewriteModelInput.addEventListener('change', sync);
         rewriteModelInput.addEventListener('keydown', event => {
             if (event.key === 'ArrowDown' && !rewritePickerBtn.hidden && !rewritePickerBtn.disabled) {
                 event.preventDefault();
@@ -448,22 +441,15 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
     };
     const sync = () => {
         const settings = getSettings();
-        const route = getRouting();
-        const busy = getView().busy;
+        const route = forms.size ? getRouting() : null;
+        const busy = forms.size && getView().busy;
         library.sync();
         for (const root of forms) {
             const seq = root.dataset.formId;
             root.querySelector('[data-auto]').checked = settings.auto;
 
-            const names = Array.from(document.querySelectorAll('#settings_preset_openai option'), option => option.text);
-            for (const btn of root.querySelectorAll('[data-round-preset]')) {
-                const selected = settings[btn.dataset.roundPreset] || '';
-                const entries = [{ value: '', label: '跟随酒馆当前预设' }, ...names.map(name => ({ value: name, label: name }))];
-                if (selected && !names.includes(selected)) entries.push({ value: selected, label: selected, tag: '已删除' });
-                setDropdownButton(btn, entries, selected);
-                btn.title = selected || '跟随酒馆当前预设';
-                btn.disabled = busy || !names.length;
-            }
+            const preset = bindingContext().preset?.name;
+            root.querySelector('[data-writing-preset]').textContent = '首轮与重写均沿用酒馆当前写作预设' + (preset ? ' · ' + preset : '');
 
             // Main API group
             const mainProfileBtn = root.querySelector('[data-main-profile]');
@@ -543,7 +529,9 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
             rewriteRefreshBtn.querySelector('i').classList.toggle('fa-spin', rewriteLoading);
             root.querySelector('[data-model-hint]').textContent = route.error || (!route.supported
                 ? '模型选择支持聊天补全 API；未指定时仍沿用当前连接。'
-                : root.dataset.modelsMessage || '');
+                : root.dataset.modelsMessage || (settings.profileId
+                    ? '重写时会将上下文、原稿和意见发到该连接。完成后恢复聊天连接。'
+                    : '可单独填写重写模型。要换渠道，请先在酒馆连接管理器保存聊天补全配置。'));
             root.querySelector('[data-route-summary]').textContent = route.error || settings.model || route.model || '跟随当前模型';
         }
         if (bar) bar.querySelector('[data-auto]').checked = settings.auto;
@@ -602,6 +590,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         root.setAttribute('aria-label', '正文重写');
         root.innerHTML = `<div class="auto-rewrite-row"><div class="auto-rewrite-main">
             <button type="button" class="auto-rewrite-primary" data-rewrite><i class="fa-solid fa-pen-nib" aria-hidden="true"></i><span>重写正文</span></button>
+            <button type="button" data-library-open aria-haspopup="dialog" title="编辑修改意见仓库"><i class="fa-solid fa-book-open" aria-hidden="true"></i><span>意见仓库</span><b data-active-count></b></button>
             <button type="button" class="auto-rewrite-quick-trigger" data-quick-toggle aria-expanded="false" title="展开或收起本轮即时修改意见"><i class="fa-solid fa-comment-dots" aria-hidden="true"></i><span>即时意见</span><span class="auto-rewrite-quick-dot" data-quick-dot hidden></span></button>
             <div class="auto-rewrite-meta" hidden>
                 <i class="fa-solid fa-circle-notch auto-rewrite-indicator" aria-hidden="true" hidden></i>
@@ -610,6 +599,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
             <button type="button" data-jump><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i><span>查看原稿</span></button>
         </div>
         <div class="auto-rewrite-buttons">
+            <button type="button" data-route-open aria-haspopup="dialog"><span></span></button>
             <label class="auto-rewrite-quick-toggle" title="生成结束后自动重写一次"><input type="checkbox" role="switch" aria-label="自动重写" data-auto><span>自动重写</span></label>
             <button type="button" class="auto-rewrite-icon-button" data-settings title="重写设置" aria-label="重写设置" aria-haspopup="dialog"><i class="fa-solid fa-sliders" aria-hidden="true"></i></button>
         </div></div>
@@ -625,6 +615,8 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
             quickInput.style.height = `${nextHeight}px`;
             quickInput.style.overflowY = quickInput.scrollHeight + 2 > 96 ? 'auto' : 'hidden';
         };
+        root.querySelector('[data-library-open]').addEventListener('click', () => library.open());
+        root.querySelector('[data-route-open]').addEventListener('click', openSettings);
         root.querySelector('[data-rewrite]').addEventListener('click', () => onRewrite(shown?.reply));
         root.querySelector('[data-quick-toggle]').addEventListener('click', () => {
             const nextOpen = !shown?.quick?.open;
@@ -637,6 +629,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         });
         quickInput.addEventListener('keydown', event => {
             event.stopPropagation();
+            if (event.isComposing || event.repeat) return;
             if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
                 event.preventDefault();
                 const runBtn = root.querySelector('[data-quick-run]');
@@ -662,14 +655,17 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
     function render() {
         if (disposed) return;
         const view = getView();
+        const busyChanged = view.busy !== shown?.busy;
         shown = view;
-        sync();
+        if (busyChanged && forms.size) sync();
+        library.updateRunState(view);
         for (const root of forms) {
             const node = root.querySelector('[data-status]');
             if (node.textContent !== view.status) node.textContent = view.status;
         }
         const host = view.reply && document.querySelector(`#chat > .mes[mesid="${view.reply.index}"]`);
         if (bar?.parentElement && bar.parentElement !== host) {
+            bar.parentElement.style.removeProperty('--ar-quick-height');
             bar.remove();
         }
         if (!host) {
@@ -683,6 +679,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
             bar = makeBar();
             toolbarObserver.observe(bar);
             toolbarObserver.observe(bar.firstElementChild);
+            toolbarObserver.observe(bar.querySelector('[data-quick-box]'));
         }
         const mountedNewHost = bar.parentElement !== host;
         if (mountedNewHost) {
@@ -782,8 +779,23 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         const elapsed = timing ? duration((timing.finishedAt ?? Date.now()) - timing.rewriteStartedAt) : '';
         time.hidden = !view.busy || !elapsed;
         if (time.textContent !== elapsed) time.textContent = elapsed;
-        const route = getRouting();
+        if (needText) {
+            button.disabled = true;
+            button.title = quickRunBtn.title;
+        }
+        const libraryBtn = bar.querySelector('[data-library-open]');
+        libraryBtn.hidden = view.busy;
+        const context = bindingContext();
+        const count = getSettings().feedbackEntries.filter(entry => matchEntry(entry, context).active).length;
+        libraryBtn.querySelector('b').textContent = String(count);
+        libraryBtn.title = '意见仓库 · ' + count + ' 条生效' + (isReplace ? '（仅用即时意见时跳过）' : '');
+        const route = getRouteSummary();
         const rewriteText = route.error || `${route.label} · ${route.model || '默认模型'}`;
+        const routeBtn = bar.querySelector('[data-route-open]');
+        routeBtn.hidden = view.busy;
+        routeBtn.querySelector('span').textContent = rewriteText;
+        routeBtn.title = '重写连接 · ' + rewriteText + '，点击设置';
+        routeBtn.dataset.error = String(Boolean(route.error));
         const swipeCount = view.reply.message.swipes?.length || 1;
         meta.title = [
             `第 ${view.reply.swipeId + 1}/${swipeCount} 版`,
@@ -794,7 +806,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         ].filter(Boolean).join('\n');
         if (view.busy && !clock) clock = setInterval(refresh, 1000);
         if (!view.busy && clock) { clearInterval(clock); clock = null; }
-        if (!view.idle && !view.busy && !poll) poll = setTimeout(() => { poll = null; refresh(); }, 200);
+        if (!view.idle && !view.busy && !poll) poll = setTimeout(() => { poll = null; refresh(); }, 750);
     }
     function install() {
         const settingsTarget = document.querySelector('#extensions_settings2') ?? document.querySelector('#extensions_settings');
@@ -844,6 +856,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         for (const request of requests.values()) request.abort();
         requests.clear();
         inlineNetworkLabel?.classList.remove('auto-rewrite-inline-network');
+        bar?.parentElement?.style.removeProperty('--ar-quick-height');
         dialog?.close(); settingsLauncher?.remove(); settingsEntry?.remove(); bar?.remove(); forms.clear();
     } };
 }

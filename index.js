@@ -17,7 +17,7 @@ const RUNTIME = Symbol.for('st.auto-rewrite.standalone');
 const DEFAULT_FEEDBACK_NAME = '默认修改意见';
 const DEFAULT_FEEDBACK = `上一轮正文我不太满意，请重新认真写一遍。
 我不是让你简单润色、扩写或者替换措辞，而是希望你真正发现上一稿中不自然、不合理、无趣、做作、刻板或者缺乏人物魅力的地方。
-先谈谈你的分析，1500字左右，使用<pre>...<pre> 标签包裹
+先谈谈你的分析，1500字左右，使用<pre>...</pre> 标签包裹
 然后直接输出完整的新正文`;
 const EXTENDED_FEEDBACK_NAME = '超长加强版修改意见';
 const EXTENDED_FEEDBACK = `上一轮正文我不太满意，请重新认真写一遍。
@@ -137,9 +137,12 @@ const EXTENDED_FEEDBACK = `上一轮正文我不太满意，请重新认真写�
 审稿过程中想到的解决办法只是可能的写法，不是必须执行的新剧情大纲。
 只有此前正式确立的剧情事实、人物设定、世界背景和用户明确提出的适用要求才是必须遵守的。上一稿临时安排的情节、人物决定和心理解释不自动成为既定事实，必要时可以重新设计。
 完成重写后，从普通读者的角度检查正文是否仍有怪味，原来的问题是否真正解决，有没有为了执行修改意见而产生新的刻意感。
-先谈谈你的理解，800字左右，不要直接在里面写重写的计划，使用<pre>...<pre> 标签包裹
+先谈谈你的理解，800字左右，不要直接在里面写重写的计划，使用<pre>...</pre> 标签包裹
 然后直接输出完整的新正文`;
+const LEGACY_DEFAULT = DEFAULT_FEEDBACK.replace('</pre>', '<pre>');
+const LEGACY_EXTENDED = EXTENDED_FEEDBACK.replace('</pre>', '<pre>');
 const PREVIOUS_DEFAULT_FEEDBACKS = [
+    LEGACY_DEFAULT,
     EXTENDED_FEEDBACK,
     `上一轮正文我不太满意，请认真重写一遍。
 不要只是简单润色、扩写或换词，而是真正找出上一稿中不自然、生硬、注水、刻板、媚{{user}}、无趣，以及存在逻辑或常识错误的地方，有针对性地改好。原本写得自然、有趣、合理的情节、台词和细节直接保留，不必为了重写而故意推翻。
@@ -245,6 +248,8 @@ const quickDrafts = new Map();
 function getQuickDraft(key = chatKey()) {
     let draft = quickDrafts.get(key);
     if (!draft) {
+        // Drop inactive empty editors, never discard a typed draft.
+        for (const [id, old] of quickDrafts) if (!old.text && !old.open && old.mode === 'append') quickDrafts.delete(id);
         draft = { text: '', mode: 'append', open: false };
         quickDrafts.set(key, draft);
     }
@@ -272,7 +277,16 @@ function settings() {
     if (typeof all[KEY].profileId !== 'string') all[KEY].profileId = '';
     if (typeof all[KEY].model !== 'string') all[KEY].model = '';
     if (ensureFeedbackLibrary(all[KEY], all[KEY].feedback === DEFAULT_FEEDBACK ? DEFAULT_FEEDBACK_NAME : undefined)) changed = true;
-    if (all[KEY].bundledFeedbackVersion !== 2) {
+    if (all[KEY].bundledFeedbackVersion !== 3) {
+        for (const entry of all[KEY].feedbackEntries) {
+            if (entry.name === DEFAULT_FEEDBACK_NAME && entry.content === LEGACY_DEFAULT) entry.content = DEFAULT_FEEDBACK;
+            if (entry.name === EXTENDED_FEEDBACK_NAME && entry.content === LEGACY_EXTENDED) entry.content = EXTENDED_FEEDBACK;
+        }
+        if (all[KEY].bundledFeedbackVersion === 2) {
+            all[KEY].bundledFeedbackVersion = 3;
+            getContext().saveSettingsDebounced();
+            return all[KEY];
+        }
         const entries = all[KEY].feedbackEntries;
         for (const entry of entries) {
             if (['常驻修改意见', EXTENDED_FEEDBACK_NAME].includes(entry?.name) && PREVIOUS_DEFAULT_FEEDBACKS.includes(entry.content)) {
@@ -285,7 +299,7 @@ function settings() {
                 entries.push(normalizeEntry({ name, content, enabled: false, always: true, order: 2 }));
             }
         }
-        all[KEY].bundledFeedbackVersion = 2;
+        all[KEY].bundledFeedbackVersion = 3;
         changed = true;
     }
     if (changed) getContext().saveSettingsDebounced();
@@ -305,6 +319,7 @@ function composerBusy() {
 }
 
 function rewriteBlocker(ctx = getContext()) {
+    if (recovering) return '正在恢复重写记录';
     if (core.isChatSaving) return '正在保存聊天';
     const stream = ctx.streamingProcessor;
     if (stream?.isFinished || stream?.isFinalizing || stream?.isStopped) return '正在完成回复收尾';
@@ -388,18 +403,20 @@ async function openVersions() {
     }
 }
 
+let recovering = false;
 let manualWaitId = 0;
 let manualWait = null;
 
-async function manualRewrite(attempt) {
+async function manualRewrite(attempt, libraryText = null) {
     if (running) return;
     const ctx = getContext();
-    let reply = latestReply(ctx);
+    const reply = latestReply(ctx);
     if (!reply) {
         ui?.refresh();
         return;
     }
-    if (attempt && (attempt.key !== reply.key || attempt.index !== reply.index)) {
+    if (!attempt || !matches(attempt, ctx)) {
+        globalThis.toastr?.info('正文或版本已变化，请重新选择后重写。');
         ui?.refresh();
         return;
     }
@@ -412,6 +429,10 @@ async function manualRewrite(attempt) {
         return;
     }
     const waitId = ++manualWaitId;
+    const { profileId, model } = settings();
+    const selection = { profileId, model };
+    clearPending();
+    if (cycle) cycle.attempted = true;
     const transient = new Set(['正在保存聊天', '正在完成回复收尾', '正在切换回复版本']);
     let blocker = rewriteBlocker(ctx);
     const startedAt = Date.now();
@@ -422,11 +443,10 @@ async function manualRewrite(attempt) {
             await new Promise(resolve => setTimeout(resolve, 100));
             if (!installed || running || waitId !== manualWaitId) return;
             const nextCtx = getContext();
-            const nextReply = latestReply(nextCtx);
-            if (!nextReply || nextReply.key !== reply.key || nextReply.index !== reply.index || composerBusy()) {
+            if (!matches(reply, nextCtx) || composerBusy()) {
+                globalThis.toastr?.info('正文、版本或输入框已变化，已取消本次重写。');
                 return;
             }
-            reply = nextReply;
             blocker = rewriteBlocker(nextCtx);
         }
     } finally {
@@ -441,9 +461,11 @@ async function manualRewrite(attempt) {
         ui?.refresh();
         return;
     }
-    clearPending();
-    if (cycle) cycle.attempted = true;
-    void rewrite(reply, false);
+    if (settings().profileId !== profileId || settings().model !== model) {
+        globalThis.toastr?.info('等待期间重写连接已修改，请确认后重新点击。');
+        return;
+    }
+    void rewrite(reply, false, null, libraryText, selection);
 }
 
 async function jump(attempt, target) {
@@ -476,8 +498,19 @@ function drainQueue() {
         return;
     }
     const blocker = rewriteBlocker(ctx);
-    if (blocker) { setStatus(blocker); scheduler?.retry(); return; }
-    if (composerBusy()) { setStatus('输入框有草稿或附件，暂缓自动重写'); scheduler?.retry(); return; }
+    if (blocker || composerBusy()) {
+        attempt.waitStarted ??= Date.now();
+        const elapsed = Date.now() - attempt.waitStarted;
+        if (elapsed >= 60000) {
+            clearPending();
+            setStatus('等待超过一分钟，已取消本次自动重写，可稍后手动重写');
+            return;
+        }
+        const reason = blocker || '输入框有草稿或附件，暂缓自动重写';
+        if (status !== reason) setStatus(reason);
+        scheduler?.retry(elapsed < 2000 ? 200 : 1500);
+        return;
+    }
     // Capture the finalized text after receive/render handlers and MVU's
     // extra-model parsing, rather than before their status/variable additions.
     attempt.text = attempt.message.mes;
@@ -528,13 +561,27 @@ function appendFeedback(ctx, text, job) {
     return { message, index };
 }
 
-async function rewrite(attempt, automatic = true, notice = null) {
+async function rewrite(attempt, automatic = true, notice = null, libraryText = null, selection = settings()) {
     if (running) { notice?.finish(false); return; }
     const ctx = getContext();
+    const routeSettings = { profileId: selection.profileId, model: selection.model };
+    const routeError = routing.summary(routeSettings).error;
+    if (routeError) {
+        notice?.finish(false);
+        setStatus(routeError);
+        globalThis.toastr?.warning(routeError);
+        return;
+    }
     const quick = getQuickDraft(attempt.key);
-    const quickText = quick.text.trim();
+    const quickText = libraryText === null ? quick.text.trim() : '';
     const quickMode = quick.mode === 'replace' ? 'replace' : 'append';
-    const baseFeedback = composedFeedback(settings()).text;
+    if (libraryText === null && quickMode === 'replace' && !quickText) {
+        notice?.finish(false);
+        updateQuickDraft({ open: true });
+        globalThis.toastr?.info('「仅用」模式需要填写即时意见，未发送仓库内容。');
+        return;
+    }
+    const baseFeedback = libraryText ?? composedFeedback(settings()).text;
     const feedback = quickText
         ? (quickMode === 'replace' || !baseFeedback
             ? quickText
@@ -549,7 +596,7 @@ ${quickText}`)
     const firstStarted = Date.parse(attempt.message.gen_started);
     const job = { id: `rewrite-${now.toString(36)}-${Math.random().toString(36).slice(2)}`,
         key: attempt.key, index: attempt.index, attempt, source: attempt.message,
-        original: structuredClone(attempt.message), prefix: ctx.chat.slice(0, attempt.index),
+        outputs: new Set(), original: structuredClone(attempt.message), prefix: ctx.chat.slice(0, attempt.index),
         cancelled: false, generating: false, automatic, notice: notice ?? beginNotice(), quickUsedText: quickText,
         timing: { startedAt: automatic && Number.isFinite(firstStarted) ? Math.min(firstStarted, now) : now, rewriteStartedAt: now } };
     running = job;
@@ -562,6 +609,7 @@ ${quickText}`)
         } else {
             const { message, index } = appendFeedback(ctx, instruction, job);
             job.feedback = message;
+            job.feedbackText = message.mes;
             resetMvuFeedback(job);
             markStaging(job);
             await ctx.saveChat();
@@ -583,7 +631,8 @@ ${quickText}`)
         }
         // Keep the native event/tool pipeline. CC uses the real swipe handler;
         // older/non-CC installations retain the ordinary-turn fallback.
-        job.route = routing.acquire({ ...settings() }, () => sameJob(job) && job.generating && !mvuBusy());
+        if (!sameJob(job) || !(job.inplace ? ownsInplace(job) : ownsTail(job))) throw new Error('聊天或原稿已变化');
+        job.route = routing.acquire(routeSettings, () => sameJob(job) && job.generating && !job.generationFinished && !mvuBusy());
         job.networkLabelAtStart = document.querySelector('#generation_network_status > [role="status"]');
         job.generating = true;
         setStatus(`${automatic ? '正在自动重写' : '正在重写'} · ${job.route.label}`);
@@ -595,6 +644,7 @@ ${quickText}`)
             if (!job.stopRequested || !job.stoppedDraft || !sameJob(job)) throw error;
         } finally {
             job.generationFinished = true;
+            job.route?.release();
         }
         if (job.stopRequested && job.stoppedDraft) last = job.stoppedDraft;
         if (!sameJob(job)) throw new Error('重写已取消或聊天已变化');
@@ -610,6 +660,7 @@ ${quickText}`)
             const currentQuick = getQuickDraft(job.key);
             if (currentQuick.text.trim() === job.quickUsedText) {
                 currentQuick.text = '';
+                currentQuick.mode = 'append';
                 currentQuick.open = false;
             }
         }
@@ -650,14 +701,17 @@ ${quickText}`)
 
 async function recoverInterrupted() {
     if (!installed || running || !isIdle()) return;
+    const key = chatKey();
+    recovering = true;
     try {
         const inplace = await recoverInplace();
+        if (!installed || key !== chatKey()) return;
         const recovered = inplace || await recover();
         if (recovered === 'stopped') setStatus('已恢复停止时保留的重写稿，原稿仍在上一版');
         else if (recovered) setStatus('已清理中断的重写，原稿已恢复');
     }
     catch (error) { console.error('[Auto Rewrite] Recovery', error); }
-    ui?.refresh();
+    finally { recovering = false; ui?.refresh(); }
 }
 
 export function enable() {
@@ -669,6 +723,7 @@ export function enable() {
     const { eventTypes: events } = getContext();
     ui = createRewriteUI({ getSettings: settings, getView: view, onVersions: openVersions, onRewrite: manualRewrite, onJump: jump,
         getRouting: () => routing.describe(settings()),
+        getRouteSummary: () => routing.summary(settings()),
         onRoute: value => { Object.assign(settings(), value); getContext().saveSettingsDebounced(); },
         onRefreshModels: signal => routing.refreshModels({ ...settings() }, signal),
         onMainProfile: id => { routing.setMainProfile(id); ui?.sync(); ui?.refresh(); },
@@ -722,7 +777,18 @@ export function enable() {
             eligible: [undefined, 'normal', 'regenerate', 'swipe'].includes(type) && isSingleChat(getContext()) };
         ui?.refresh();
     });
+    const trackOutput = (id, type) => {
+        const job = running;
+        if (!job?.generating || job.generationFinished || !sameJob(job) || type === 'quiet') return;
+        const ctx = getContext(), index = Number(id);
+        if (index !== ctx.chat.length - 1 || index <= job.index + (job.inplace ? 0 : 1)) return;
+        const msg = ctx.chat[index];
+        if (msg && !msg.is_user && !msg.is_system && (!job.inplace || ctx.chat.slice(job.index, index)
+            .some(m => Array.isArray(m.extra?.tool_invocations)))) job.outputs.add(msg);
+    };
+    subscribe(events.CHARACTER_MESSAGE_RENDERED, trackOutput);
     subscribe(events.MESSAGE_RECEIVED, (id, type) => {
+        trackOutput(id, type);
         if (running?.generating && !running.generationFinished && !running.stopRequested
             && type !== 'quiet' && sameJob(running) && Number(id) === getContext().chat.length - 1
             && (running.inplace ? ownsInplace(running) : ownsTail(running))) {
@@ -748,6 +814,12 @@ export function enable() {
     });
     subscribe('generation-notifications:finished', queue);
     subscribe(events.MESSAGE_EDITED, id => {
+        if (running && !running.settled && Number(id) >= running.index && chatKey() === running.key) {
+            running.conflicted = true;
+            running.cancelled = true;
+            clearInplacePrompts(running);
+            globalThis.toastr?.info('重写期间消息已编辑，已停止合并，保留当前内容。');
+        }
         // Automatic finalization may accept MVU's programmatic text additions,
         // but an explicit user edit still cancels the queued rewrite.
         if (pending && Number(id) === pending.index) {
@@ -786,8 +858,9 @@ export function enable() {
     });
     for (const type of [events.CHAT_CHANGED, events.MAIN_API_CHANGED, events.OAI_PRESET_CHANGED_BEFORE,
         events.CONNECTION_PROFILE_LOADED]) subscribe(type, () => {
+        manualWaitId++; manualWait = null;
         clearPending(); cycle = null;
-        if (running) { running.cancelled = true; running.timing.finishedAt ??= Date.now(); }
+        if (running) { running.cancelled = true; running.route?.release(); clearInplacePrompts(running); running.timing.finishedAt ??= Date.now(); }
         setStatus('上下文已切换，等待下一次生成');
         ui?.sync();
         void recoverInterrupted();
@@ -810,11 +883,11 @@ function resumeBackgroundWork() {
     if (!installed) return;
     ui?.sync(); ui?.refresh();
     queue();
-    if (!document.hidden) void recoverInterrupted();
 }
 
 export function disable() {
     installed = false;
+    manualWaitId++; manualWait = null;
     clearPending(); cycle = null;
     scheduler?.dispose(); scheduler = null;
     disposeBackgroundDelays();
@@ -824,7 +897,8 @@ export function disable() {
     if (job) {
         job.cancelled = true;
         clearInplacePrompts(job);
-        if (job.generating) getContext().stopGeneration();
+        job.route?.release();
+        if (job.generating && !job.generationFinished) getContext().stopGeneration();
     }
     const ctx = getContext();
     for (const [type, handler] of subscriptions.splice(0)) ctx.eventSource.removeListener(type, handler);

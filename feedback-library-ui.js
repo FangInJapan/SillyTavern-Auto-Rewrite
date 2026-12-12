@@ -276,12 +276,30 @@ function charIndexAtTextareaScrollTop(textarea) {
     return lo;
 }
 
-export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onOpen }) {
+export function createFeedbackLibraryUI({ getSettings, getView, getRouteSummary, createMenu, onChange, onOpen, onRun }) {
     const summaries = new Set();
     const menu = createMenu();
     let dialog, selected, query = '', filter = 'all', lastDeleted;
     let listSignature, bindingsSignature, disposed = false, mobileView = 'list';
     let sourceMode = false;
+    let openedReply, originals, combined = '';
+
+    function updateRunState(view) {
+        if (!dialog) return;
+        const reply = view.reply;
+        const same = openedReply && reply && !openedReply.preview && reply.key === openedReply.key
+            && reply.index === openedReply.index && reply.message === openedReply.message
+            && reply.swipeId === openedReply.swipeId && reply.text === openedReply.text;
+        const route = getRouteSummary();
+        const reason = !same ? '请在目标回复重新打开仓库' : view.busy || view.waiting ? '重写处理中'
+            : !combined ? '没有生效的意见' : view.composerBusy ? '请先清空输入框或附件'
+            : !view.canRewrite ? view.blocker || '请稍候' : route.error;
+        const button = dialog.querySelector('[data-library-run]');
+        button.disabled = Boolean(reason);
+        button.title = reason || '仅发送当前生效的组合，保留即时意见草稿（Ctrl / ⌘ + Enter）';
+        const detail = dialog.querySelector('[data-run-detail]');
+        detail.title = detail.textContent = reason || `第 ${reply.swipeId + 1} 版 · ${route.label} · ${route.model || '默认模型'} · 不含即时意见`;
+    }
     let blocks = [];
     let editingBlockIndex = -1;
     let renderedDocKey = '';
@@ -929,7 +947,10 @@ export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onO
             sync(); dialog.focus(); return;
         }
         onOpen?.();
-        selected = entries().some(entry => entry.id === selected) ? selected : sortedEntries(getSettings())[0]?.id;
+        openedReply = getView().reply;
+        originals = new Map(entries().map(entry => [entry.id, entry.content]));
+        selected = entries().some(entry => entry.id === selected) ? selected
+            : composedFeedback(getSettings()).entries[0]?.id ?? sortedEntries(getSettings())[0]?.id;
         mobileView = id && selected ? 'editor' : 'list';
         listSignature = null; bindingsSignature = null; editingBlockIndex = -1; renderedDocKey = '';
         const shell = el('dialog', 'auto-rewrite-dialog auto-rewrite-library-dialog');
@@ -941,7 +962,8 @@ export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onO
             <div class="auto-rewrite-library-entry-heading"><input class="text_pole" type="text" data-name placeholder="条目名称" aria-label="条目名称"><label class="auto-rewrite-quick-toggle"><input type="checkbox" data-enabled><span>启用</span></label></div>
             <div class="auto-rewrite-library-content-box">
               <div class="auto-rewrite-content-toolbar">
-                <span class="auto-rewrite-content-title">修改意见<small class="auto-rewrite-content-count" data-content-count>0 字</small><small class="auto-rewrite-content-tip">点击任意段落直接编辑</small></span>
+                <span class="auto-rewrite-content-title">修改意见<small class="auto-rewrite-content-count" data-content-count>0 字</small><small data-entry-state></small></span>
+                <button type="button" data-reset-content title="恢复到本次打开仓库时的正文">还原正文</button>
                 <button type="button" class="auto-rewrite-source-toggle" data-source-toggle aria-pressed="false" title="切换到整篇纯文本源码（方便全选复制）"><i class="fa-solid fa-code" aria-hidden="true"></i><span>源码</span></button>
               </div>
               <div class="ar-live-surface" data-md-surface></div>
@@ -951,10 +973,35 @@ export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onO
             <div class="auto-rewrite-library-scope" role="group" aria-label="生效范围"><button type="button" data-scope="always"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i>常驻</button><button type="button" data-scope="bound"><i class="fa-solid fa-link" aria-hidden="true"></i>绑定预设 / 角色</button></div>
             <section class="auto-rewrite-library-bindings" data-bindings><p data-context></p><div class="auto-rewrite-library-binding-group"><div><b>预设绑定</b><span><button type="button" data-current-preset>绑定当前预设</button><button type="button" data-add-preset aria-haspopup="listbox" aria-expanded="false" title="选择更多预设" aria-label="添加预设绑定"><i class="fa-solid fa-plus" aria-hidden="true"></i></button></span></div><div class="auto-rewrite-library-binding-chips" data-presets></div></div><div class="auto-rewrite-library-binding-group"><div><b>角色绑定</b><span><button type="button" data-current-character>绑定当前角色</button><button type="button" data-add-character aria-haspopup="listbox" aria-expanded="false" title="选择更多角色" aria-label="添加角色绑定"><i class="fa-solid fa-plus" aria-hidden="true"></i></button></span></div><div class="auto-rewrite-library-binding-chips" data-characters></div></div><div class="auto-rewrite-library-match"><button type="button" data-match="any">任一绑定匹配</button><button type="button" data-match="all">预设与角色同时匹配</button></div><p data-match-help></p></section>
 </details></div></main></div>
-            <footer class="auto-rewrite-library-footer"><div class="auto-rewrite-library-undo" data-undo-bar hidden><span data-undo-text></span><button type="button" data-undo>撤销删除</button></div><details class="auto-rewrite-library-preview"><summary><span>当前组合预览</span><small data-composed-count></small></summary><div class="ar-md-preview-box ar-live-view" data-composed></div></details></footer><input type="file" data-file accept=".json,application/json" hidden>`;
+            <footer class="auto-rewrite-library-footer"><div class="auto-rewrite-library-undo" data-undo-bar hidden><span data-undo-text></span><button type="button" data-undo>撤销删除</button></div><details class="auto-rewrite-library-preview"><summary><span>当前组合预览</span><small data-composed-count></small></summary><div class="ar-md-preview-box ar-live-view" data-composed></div></details>
+            <div class="auto-rewrite-run-row"><small data-run-detail></small><button type="button" class="is-primary" data-library-run>用当前组合重写 <kbd>Ctrl ↵</kbd></button></div>
+            </footer><input type="file" data-file accept=".json,application/json" hidden>`;
         dialog = shell;
         const cleanupDrag = setupListDrag(shell);
         const button = (selector, handler) => shell.querySelector(selector).addEventListener('click', handler);
+        const run = () => {
+            if (!shell.open || disposed) return;
+            sync();
+            if (shell.querySelector('[data-library-run]').disabled) return;
+            shell.close();
+            onRun(openedReply, combined);
+        };
+        button('[data-library-run]', run);
+        shell.querySelector('.auto-rewrite-library-preview').addEventListener('toggle', () => sync());
+        shell.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat && !menu.isOpen()) run();
+        });
+        button('[data-reset-content]', () => {
+            const entry = current();
+            if (!entry || !originals.has(entry.id)) return;
+            entry.content = originals.get(entry.id);
+            editingBlockIndex = -1;
+            renderedDocKey = '';
+            persist();
+        });
         button('[data-close]', () => shell.close()); button('[data-add]', add); button('[data-create-first]', add);
         button('[data-mobile-back]', () => { menu.close(); setMobileView('list'); sync(); });
         button('[data-delete]', remove); button('[data-undo]', undo); button('[data-export]', exportLibrary);
@@ -1101,7 +1148,9 @@ export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onO
                 renderBlockEditor({ resplit: true });
             }
         });
-        shell.addEventListener('close', () => { cleanupDrag(); menu.close(); shell.remove(); if (dialog === shell) dialog = null; });
+        shell.addEventListener('close', () => { cleanupDrag(); menu.close(); shell.remove(); if (dialog === shell) {
+            dialog = null; originals = null; openedReply = null; combined = ''; blocks = [];
+        } });
         if (isMobile()) {
             const options = shell.querySelector('.auto-rewrite-entry-options');
             if (options) options.open = false;
@@ -1169,7 +1218,7 @@ export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onO
     }
 
     function sync() {
-        if (disposed) return;
+        if (disposed || (!dialog && !summaries.size)) return;
         const composition = composedFeedback(getSettings());
         for (const root of summaries) {
             if (!root.isConnected) { summaries.delete(root); continue; }
@@ -1191,6 +1240,12 @@ export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onO
                 if (document.activeElement !== field) field.value = entry[key];
             }
             renderBlockEditor();
+            if (!originals.has(entry.id)) originals.set(entry.id, entry.content);
+            dialog.querySelector('[data-reset-content]').disabled = entry.content === originals.get(entry.id);
+            const state = matchEntry(entry, composition.context);
+            const badge = dialog.querySelector('[data-entry-state]');
+            badge.textContent = state.active ? '本次生效' : '未加入 · ' + state.reason;
+            badge.dataset.active = String(state.active);
             dialog.querySelector('[data-enabled]').checked = entry.enabled;
             dialog.querySelector('[data-scope-label]').textContent = entry.always ? '常驻' : '绑定预设 / 角色';
             for (const node of dialog.querySelectorAll('[data-scope]')) node.setAttribute('aria-pressed', String((node.dataset.scope === 'always') === entry.always));
@@ -1208,6 +1263,9 @@ export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onO
         dialog.querySelector('[data-undo-bar]').hidden = !lastDeleted;
         if (lastDeleted) dialog.querySelector('[data-undo-text]').textContent = `已删除“${lastDeleted.entry.name || '未命名条目'}”`;
         dialog.querySelector('[data-composed-count]').textContent = `${composition.entries.length} 条生效 · ${composition.text.length} 字`;
+        combined = composition.text;
+        updateRunState(getView());
+        if (!dialog.querySelector('.auto-rewrite-library-preview').open) return;
         const preview = dialog.querySelector('[data-composed]');
         const composedText = composition.text || '';
         if (preview.dataset.renderedText !== composedText) {
@@ -1216,7 +1274,7 @@ export function createFeedbackLibraryUI({ getSettings, createMenu, onChange, onO
         }
     }
 
-    return { summary, open, sync, dispose() {
+    return { summary, open, sync, updateRunState, dispose() {
         disposed = true; menu.destroy(); dialog?.close(); summaries.clear();
     } };
 }

@@ -2,7 +2,7 @@ import * as core from '../../../../script.js';
 import { getContext } from '../../../extensions.js';
 import { SWIPE_DIRECTION, SWIPE_SOURCE } from '../../../constants.js';
 import { getRegexedString, regex_placement } from '../../regex/engine.js';
-import { REVISION, keyOf } from './revisions.js';
+import { REVISION, keyOf, ownsOutput } from './revisions.js';
 import { restoreMvu, commitMvu, mergeSwipeVariables, finishMvu, mvuTransaction } from './mvu-compat.js';
 
 const TRANSACTION = 'auto_rewrite_inplace';
@@ -75,10 +75,20 @@ function inplaceTransaction(message, id = null) {
 
 export function ownsInplace(job) {
     const ctx = getContext();
+    const source = job.source;
+    const swipe = job.attempt?.swipeId ?? job.original.swipe_id ?? 0;
+    const text = job.attempt?.text ?? job.original.mes;
+    if (source.is_user || source.is_system || source.swipes?.[swipe] !== text) return false;
+    if (!job.nativeStarted && !job.recovering && !job.awaitingNativeSwipe
+        && (source.mes !== text || source.swipe_id !== swipe)) return false;
+    if (source.swipe_id === swipe && source.mes !== text) return false;
+    if (Number.isInteger(job.targetSwipe) && (source.swipes.length > job.targetSwipe + 1
+        || source.swipes.length < job.targetSwipe)) return false;
+    if (!job.recovering && job.original.swipes?.some((value, i) => i !== swipe && source.swipes[i] !== value)) return false;
     return keyOf(ctx) === job.key && ctx.chat[job.index] === job.source
         && Boolean(inplaceTransaction(job.source, job.id))
         && job.prefix.every((message, i) => ctx.chat[i] === message)
-        && !ctx.chat.slice(job.index + 1).some(message => message.is_user);
+        && ownsOutput(job, ctx, job.index + 1);
 }
 
 export function clearInplacePrompts(job) {
@@ -237,6 +247,7 @@ export async function commitInplace(job, result) {
     clearInplacePrompts(job);
     ctx.addOneMessage(job.source, { type: 'swipe', forceId: job.index, scroll: false });
     await ctx.saveChat();
+    if (keyOf(getContext()) !== job.key || getContext().chat[job.index] !== job.source) return;
     await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_UPDATED, job.index);
     if (keyOf(getContext()) !== job.key || ctx.chat[job.index] !== job.source) return;
     await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_SWIPED, job.index);
@@ -251,28 +262,39 @@ export async function restoreInplace(job) {
     const ctx = getContext();
     if (keyOf(ctx) !== job.key || ctx.chat[job.index] !== job.source) return false;
     const record = inplaceTransaction(job.source, job.id);
-    if (!record && job.mvu) {
-        restoreMvu(job);
+    if (!record && job.mvu && mvuTransaction(job.source, job.id)) {
+        const unchanged = !job.conflicted && job.source.mes === job.attempt?.text && ctx.chat.length === job.index + 1;
+        restoreMvu(job, { restoreChat: unchanged });
         await ctx.saveChat();
-        return true;
+        return unchanged;
     }
     if (!record) return false;
-    const owned = ownsInplace(job);
-    restoreMvu(job, { restoreChat: owned });
+    if (!ownsInplace(job)) {
+        // Disarm only this transaction. Recovery must not replay a stale draft
+        // over an explicit edit on the next chat load.
+        for (const item of [job.source, ...(job.source.swipe_info ?? [])]) {
+            if (item?.extra?.[TRANSACTION]?.id === job.id) delete item.extra[TRANSACTION];
+        }
+        restoreMvu(job, { restoreChat: false });
+        await ctx.saveChat();
+        return false;
+    }
+    restoreMvu(job);
     const original = stripTransaction(clone(job.original));
     for (const key of Object.keys(job.source)) if (!Object.hasOwn(original, key)) delete job.source[key];
     Object.assign(job.source, original);
-    if (owned && !job.recovering) ctx.chat.splice(job.index + 1);
+    if (!job.recovering) ctx.chat.splice(job.index + 1);
     job.settled = true;
     ctx.addOneMessage(job.source, { type: 'swipe', forceId: job.index, scroll: false });
     await ctx.saveChat();
-    return owned;
+    return true;
 }
 
 export async function recoverInplace() {
     const ctx = getContext();
-    const index = ctx.chat.findIndex(m => m.extra?.[TRANSACTION]?.original || m.extra?.[TRANSACTION]?.draft);
-    if (index < 0) {
+    const index = ctx.chat.length - 1;
+    const pending = ctx.chat[index]?.extra?.[TRANSACTION];
+    if (!pending?.draft && !pending?.original) {
         // Silently prune stale transaction entries left inside swipe_info from
         // older failed swipes so bloated chats slim down automatically.
         let pruned = false;
@@ -294,17 +316,19 @@ export async function recoverInplace() {
     }
     const source = ctx.chat[index], record = source.extra[TRANSACTION];
     const original = rebuildOriginal(source, record);
+    if (record.index != null && record.index !== index) return false;
     if (usable(record.stopped?.draft)) {
-        const job = { id: record.id, index, source, original,
+        const job = { id: record.id, index, source, original, recovering: true,
             key: keyOf(ctx), prefix: ctx.chat.slice(0, index),
             attempt: { swipeId: original.swipe_id ?? 0, text: original.mes },
             targetSwipe: record.stopped.targetSwipe, stoppedIndex: record.stopped.resultIndex, timing: record.stopped.timing,
             automatic: record.stopped.automatic, stopRequested: true, mvu: mvuTransaction(source) };
+        if (!ownsInplace(job)) return false;
         const result = clone(record.stopped.draft);
         await finishMvu(job, result, () => ownsInplace(job));
         await commitInplace(job, result);
         return 'stopped';
     }
     return restoreInplace({ id: record.id, index, source, original,
-        key: keyOf(ctx), prefix: ctx.chat.slice(0, index), recovering: true });
+        key: keyOf(ctx), prefix: ctx.chat.slice(0, index), targetSwipe: record.swipeCount, recovering: true });
 }
