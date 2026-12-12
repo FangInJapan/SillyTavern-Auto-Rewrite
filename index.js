@@ -373,13 +373,10 @@ function view() {
     // response. The native history picker uses the saved versions.
     const waiting = Boolean(manualWait && reply && manualWait.key === reply.key && manualWait.index === reply.index);
     const busyComposer = composerBusy();
-    return { reply, link: running ? null : versionLink(reply), status, busy: Boolean(running), cancelled: Boolean(running?.cancelled),
-        stopping: Boolean(running?.stopRequested), stopped: Boolean(saved?.stopped),
-        networkLabelAtStart: running?.networkLabelAtStart,
-        receiving: Boolean(running?.generating && !running.generationFinished && !running.replyReceived && !running.stopRequested && !running.cancelled),
+    return { reply, link: running ? null : versionLink(reply), status, busy: Boolean(running),
         canBrowse: Boolean(running && !running.cancelled && chatKey(ctx) === running.key && ctx.chat[running.index] === running.source),
         idle: !blocker, canRewrite: !running && !busyComposer && (!blocker || blocker === '正在保存聊天'),
-        waiting, waitingReason: waiting ? manualWait.blocker : '',
+        waiting,
         blocker, composerBusy: busyComposer, timing: running?.timing ?? saved?.timing,
         quick: { ...getQuickDraft(reply?.key ?? chatKey(ctx)) } };
 }
@@ -633,7 +630,6 @@ ${quickText}`)
         // older/non-CC installations retain the ordinary-turn fallback.
         if (!sameJob(job) || !(job.inplace ? ownsInplace(job) : ownsTail(job))) throw new Error('聊天或原稿已变化');
         job.route = routing.acquire(routeSettings, () => sameJob(job) && job.generating && !job.generationFinished && !mvuBusy());
-        job.networkLabelAtStart = document.querySelector('#generation_network_status > [role="status"]');
         job.generating = true;
         setStatus(`${automatic ? '正在自动重写' : '正在重写'} · ${job.route.label}`);
         let last;
