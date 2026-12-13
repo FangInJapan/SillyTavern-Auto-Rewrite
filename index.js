@@ -404,6 +404,25 @@ let recovering = false;
 let manualWaitId = 0;
 let manualWait = null;
 
+function onCloseChatIntent(event) {
+    if (!event.target?.closest?.('#options [id="option_close_chat"]')) return;
+    // Native closeCurrentChat waits for saving before emitting CHAT_CHANGED.
+    // Cancel pending work in capture phase so no new rewrite starts in that gap.
+    const preparing = running && !running.generating;
+    const cancelled = Boolean(pending || manualWait || preparing || (cycle?.eligible && !cycle.attempted && settings().auto));
+    manualWaitId++;
+    manualWait = null;
+    clearPending();
+    cycle = null;
+    if (preparing) {
+        running.cancelled = true;
+        clearInplacePrompts(running);
+    }
+    // Do not intercept the click, force-stop generation or release core locks.
+    // A request already started belongs to SillyTavern's ordinary stop workflow.
+    if (cancelled && (!running || preparing)) setStatus('已取消尚未发送的重写，等待关闭聊天');
+}
+
 async function manualRewrite(attempt, libraryText = null) {
     if (running) return;
     const ctx = getContext();
@@ -870,6 +889,7 @@ export function enable() {
         }
     });
     $(document).on('input.autoRewriteComposer change.autoRewriteComposer', '#send_textarea, #file_form_input', () => ui?.refresh());
+    document.addEventListener('click', onCloseChatIntent, true);
     document.addEventListener('visibilitychange', resumeBackgroundWork);
     window.addEventListener('pageshow', resumeBackgroundWork);
     void recoverInterrupted();
@@ -887,6 +907,7 @@ export function disable() {
     clearPending(); cycle = null;
     scheduler?.dispose(); scheduler = null;
     disposeBackgroundDelays();
+    document.removeEventListener('click', onCloseChatIntent, true);
     document.removeEventListener('visibilitychange', resumeBackgroundWork);
     window.removeEventListener('pageshow', resumeBackgroundWork);
     const job = running;

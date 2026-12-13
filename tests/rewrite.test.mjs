@@ -208,3 +208,95 @@ test('stalled MVU parser cannot discard a completed draft', async t => {
     assert.equal(result.mes, 'done <UpdateVariable>');
     assert.deepEqual(result.variables[0], job.mvu.baseline);
 });
+
+test('closing a chat cancels queued and waiting rewrites before native chat change', async t => {
+    const job = fixture();
+    const { setSaving } = await import('st:mock');
+    const hooks = new Map(), domHooks = new Map();
+    Object.assign(ctx.eventTypes, { GENERATION_STARTED: 'start', MESSAGE_RECEIVED: 'received', GENERATION_ENDED: 'end', CHAT_CHANGED: 'changed' });
+    ctx.eventSource = {
+        on(type, fn) { const list = hooks.get(type) ?? []; list.push(fn); hooks.set(type, list); },
+        removeListener(type, fn) { hooks.set(type, (hooks.get(type) ?? []).filter(f => f !== fn)); },
+        async emit(type, ...args) { for (const fn of hooks.get(type) ?? []) await fn(...args); },
+    };
+    let requests = 0;
+    ctx.swipe = { async to() { requests++; throw new Error('mocked generation'); } };
+    Object.assign(globalThis, {
+        document: { addEventListener(type, fn) { domHooks.set(type, fn); },
+            removeEventListener(type, fn) { if (domHooks.get(type) === fn) domHooks.delete(type); },
+            getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] },
+        window: { addEventListener() {}, removeEventListener() {} },
+        jQuery() {}, $: () => ({ on() {}, off() {} }), toastr: { info() {}, warning() {} },
+    });
+    const { enable, disable } = await import('../index.js');
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    t.after(() => { setSaving(false); disable(); });
+    enable();
+    await pause(10);
+    actions.onAuto(true);
+    await ctx.eventSource.emit('start', 'normal');
+    await ctx.eventSource.emit('received', 0, 'normal');
+    const closeClick = () => domHooks.get('click')?.({ target: { closest: selector =>
+        selector.includes('option_close_chat') ? {} : null } });
+    // Model the original race: native close has been clicked, but its
+    // asynchronous saving and clearChat operations haven't emitted CHAT_CHANGED.
+    closeClick();
+    await pause(100);
+    assert.equal(requests, 0, 'auto rewrite must not start while native close is in progress');
+    // Late receive events from the same turn must not recreate the queue.
+    await ctx.eventSource.emit('received', 0, 'normal');
+    await pause(30);
+    assert.equal(requests, 0);
+    assert.deepEqual(ctx.chat, [job.source]);
+    assert.deepEqual(ctx.extensionPrompts, {});
+    setSaving(true);
+    const waiting = actions.onRewrite(actions.getView().reply);
+    assert.equal(actions.getView().waiting, true);
+    closeClick();
+    setSaving(false);
+    await waiting;
+    assert.equal(actions.getView().waiting, false);
+    assert.equal(requests, 0);
+    assert.deepEqual(ctx.chat, [job.source]);
+
+    // A rewrite may already have prepared metadata and be awaiting its save.
+    let finishSave;
+    const saved = new Promise(resolve => { finishSave = resolve; });
+    ctx.saveChat = () => saved;
+    await actions.onRewrite(actions.getView().reply);
+    assert.equal(actions.getView().busy, true);
+    closeClick();
+    finishSave();
+    await pause(30);
+    assert.equal(requests, 0);
+    assert.equal(actions.getView().busy, false);
+    assert.deepEqual(job.source, job.original);
+    assert.deepEqual(ctx.extensionPrompts, {});
+
+    // A genuinely active request must remain stoppable through native controls.
+    let finishRequest;
+    const request = new Promise(resolve => { finishRequest = resolve; });
+    let stops = 0;
+    ctx.stopGeneration = () => { stops++; };
+    ctx.swipe.to = async () => {
+        requests++;
+        await ctx.eventSource.emit('start', 'swipe', {});
+        await request;
+        job.source.swipe_id = job.source.swipes.length;
+        job.source.mes = 'rewritten';
+        job.source.swipes.push('rewritten');
+        await ctx.eventSource.emit('received', 0, 'swipe');
+    };
+    await actions.onRewrite(actions.getView().reply);
+    await pause(10);
+    assert.equal(requests, 1);
+    closeClick();
+    assert.equal(stops, 0);
+    assert.equal(actions.getView().busy, true);
+    finishRequest();
+    await pause(30);
+    assert.equal(actions.getView().busy, false);
+    assert.deepEqual(job.source.swipes, ['draft', 'other', 'rewritten']);
+    assert.deepEqual(ctx.extensionPrompts, {});
+    assert.equal(stops, 0);
+});
